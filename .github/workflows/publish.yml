@@ -1,0 +1,35 @@
+# 새벽 철학바 인스타 + 쓰레드 클라우드 발행 (2026-12-11) — 노트북이 꺼져 있어도 나간다.
+# 주 트리거 = cron-job.org 가 발행 시각 5분 전과 20분 뒤에 workflow_dispatch(mode=run) 를 호출한다.
+#   (깃허브 자체 예약은 몇 시간 밀리니 아래 schedule 은 보조일 뿐이다)
+# 스크립트가 발행 시각 전이면 기다리고 이미 올린 채널은 건너뛰므로 여러 번 돌아도 한 번만 올라간다.
+name: saebyeok-publish
+on:
+  schedule:
+    - cron: "55 11 * * *"   # 20:55 KST
+    - cron: "55 12 * * *"   # 21:55 KST (예비)
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "run = 큐 발행 / test = 토큰과 호스팅만 시험(게시 안 함)"
+        default: "test"
+      name:
+        description: "(선택) 이 편 이름만 지금 바로 발행"
+        default: ""
+permissions:
+  contents: write
+  pages: write
+concurrency:
+  group: saebyeok-publish
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: publish
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IG_TOKEN: ${{ secrets.IG_TOKEN }}
+          THREADS_TOKEN: ${{ secrets.THREADS_TOKEN }}
+        run: python .github/scripts/cloud_publish.py "${{ github.event.inputs.mode || 'run' }}" "${{ github.event.inputs.name }}"
