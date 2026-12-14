@@ -117,28 +117,32 @@ def download(rel, asset="video.mp4", out="_dl.mp4"):
     return out
 
 
-def publish_instagram(url, caption, cover=None):
-    p = {"media_type": "REELS", "video_url": url, "caption": caption, "share_to_feed": "true"}
-    if cover:
-        p["cover_url"] = cover
-    try:
-        c = ig("me/media", p)
-    except Exception as e:
-        if not cover:
-            raise
-        print("  표지 지정 실패 - 표지 없이 다시 올림:", str(e)[:200])
-        p.pop("cover_url")
-        c = ig("me/media", p)
+def _ig_container(p):
+    """릴스 컨테이너를 만들고 처리가 끝날 때까지 기다려 id 를 돌려준다."""
+    c = ig("me/media", p)
     for _ in range(60):
         time.sleep(10)
         st = ig(c["id"] + "?fields=status_code,status")
         if st.get("status_code") == "FINISHED":
-            break
+            return c["id"]
         if st.get("status_code") in ("ERROR", "EXPIRED"):
             raise RuntimeError("인스타 처리 실패: %s" % st.get("status"))
+    raise RuntimeError("인스타 처리 10분 초과")
+
+
+def publish_instagram(url, caption, cover=None):
+    p = {"media_type": "REELS", "video_url": url, "caption": caption, "share_to_feed": "true"}
+    if cover:
+        p["cover_url"] = cover
+        try:
+            cid = _ig_container(p)
+        except Exception as e:                              # 표지는 덤 - 만들기나 처리 어느 단계에서 막혀도 표지 없이 다시
+            print("  표지 지정 실패 - 표지 없이 다시 올림:", str(e)[:200])
+            p.pop("cover_url")
+            cid = _ig_container(p)
     else:
-        raise RuntimeError("인스타 처리 10분 초과")
-    return ig("me/media_publish", {"creation_id": c["id"]})["id"]
+        cid = _ig_container(p)
+    return ig("me/media_publish", {"creation_id": cid})["id"]
 
 
 def publish_threads(url, text):
