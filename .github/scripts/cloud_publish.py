@@ -117,8 +117,18 @@ def download(rel, asset="video.mp4", out="_dl.mp4"):
     return out
 
 
-def publish_instagram(url, caption):
-    c = ig("me/media", {"media_type": "REELS", "video_url": url, "caption": caption, "share_to_feed": "true"})
+def publish_instagram(url, caption, cover=None):
+    p = {"media_type": "REELS", "video_url": url, "caption": caption, "share_to_feed": "true"}
+    if cover:
+        p["cover_url"] = cover
+    try:
+        c = ig("me/media", p)
+    except Exception as e:
+        if not cover:
+            raise
+        print("  표지 지정 실패 - 표지 없이 다시 올림:", str(e)[:200])
+        p.pop("cover_url")
+        c = ig("me/media", p)
     for _ in range(60):
         time.sleep(10)
         st = ig(c["id"] + "?fields=status_code,status")
@@ -193,12 +203,20 @@ def run(force=None):
                 continue
         print("== %s (%s) %s" % (m["name"], "+".join(todo), m["due"]))
         name = "%d_%s.mp4" % (int(time.time()), rel["tag_name"])
+        cname, cover_url = None, None
         try:
             url = host_raw(download(rel), name)
+            if m.get("cover") and "인스타" in todo:           # 표지는 덤이다 - 실패해도 영상은 올린다
+                try:
+                    cname = "%d_%s_cover.jpg" % (int(time.time()), rel["tag_name"])
+                    cover_url = host_raw(download(rel, "cover.jpg", "_cover.jpg"), cname)
+                except Exception as e:
+                    print("  표지 준비 실패 - 표지 없이 올림:", e)
+                    cover_url = None
             for c in todo:
                 try:
                     if c == "인스타":
-                        mid = publish_instagram(url, m["instagram"])
+                        mid = publish_instagram(url, m["instagram"], cover_url)
                     else:
                         mid = publish_threads(url, m["threads"])
                     m["done"][c] = mid
@@ -214,6 +232,8 @@ def run(force=None):
                 record(m, c, "failed", error=str(e)[:300])
         finally:
             unhost(name)
+            if cname:
+                unhost(cname)
         if all(m["done"].get(c) for c in m["channels"]):
             gh("DELETE", "releases/%d" % rel["id"])
             print("  큐에서 삭제")
