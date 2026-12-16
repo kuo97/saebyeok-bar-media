@@ -5,6 +5,7 @@
 큐 = 이 저장소의 초안(draft) 릴리스. 초안은 저장소 권한자만 보인다 (발행 전 영상과 글이 새지 않는다).
   태그 q-<폴더해시>, 본문 JSON {name, due, channels, instagram, threads, done}, 첨부 video.mp4.
   노트북의 올리기.py 가 만든다.
+  넘겨 보는 카드(12-16)는 본문에 images=장 수, 첨부 01.jpg 02.jpg ... (video.mp4 없음). 인스타에만 올린다.
 실행: 발행 시각(due)이 지났고 3시간 안이면 올린다. 넘었으면 올리지 않고 missed 로 남긴다.
 채널마다 따로 처리한다: 인스타가 실패해도 쓰레드는 시도하고 반대도 같다. 올린 채널은 초안에 바로 적어서 두 번 올리지 않는다.
 영상 공개 주소는 media/ 에 잠깐 올려 원본 주소(raw)로 열고 게시 뒤 지운다.
@@ -106,6 +107,36 @@ def unhost(name):
         pages_build()
 
 
+def host_cards(rel, n):
+    """카드 n 장을 커밋 한 번으로 올리고 (이름 목록, 주소 목록)을 돌려준다."""
+    os.makedirs("media", exist_ok=True)
+    names = ["%d_%s_%02d.jpg" % (int(time.time()), rel["tag_name"], i + 1) for i in range(n)]
+    for i, nm in enumerate(names):
+        os.replace(download(rel, "%02d.jpg" % (i + 1), "_c%02d.jpg" % (i + 1)), "media/" + nm)
+    commit_push(["media"], "media: %s cards %d" % (rel["tag_name"], n))
+    urls = ["https://raw.githubusercontent.com/%s/main/media/%s" % (REPO, nm) for nm in names]
+    for u in urls:
+        for _ in range(24):
+            try:
+                if urllib.request.urlopen(urllib.request.Request(u, method="HEAD"), timeout=15).status == 200:
+                    break
+            except Exception:
+                pass
+            time.sleep(5)
+        else:
+            unhost_cards(names)
+            raise RuntimeError("카드 원본 주소가 2분 안에 안 열렸다")
+    return names, urls
+
+
+def unhost_cards(names):
+    for nm in names:
+        if os.path.exists("media/" + nm):
+            os.remove("media/" + nm)
+    commit_push(["media"], "media: remove cards")
+    pages_build()
+
+
 def download(rel, asset="video.mp4", out="_dl.mp4"):
     a = [x for x in rel.get("assets", []) if x["name"] == asset]
     if not a:
@@ -117,17 +148,17 @@ def download(rel, asset="video.mp4", out="_dl.mp4"):
     return out
 
 
-def _ig_container(p):
-    """릴스 컨테이너를 만들고 처리가 끝날 때까지 기다려 id 를 돌려준다."""
+def _ig_container(p, gap=10):
+    """컨테이너를 만들고 처리가 끝날 때까지 기다려 id 를 돌려준다."""
     c = ig("me/media", p)
     for _ in range(60):
-        time.sleep(10)
+        time.sleep(gap)
         st = ig(c["id"] + "?fields=status_code,status")
         if st.get("status_code") == "FINISHED":
             return c["id"]
         if st.get("status_code") in ("ERROR", "EXPIRED"):
             raise RuntimeError("인스타 처리 실패: %s" % st.get("status"))
-    raise RuntimeError("인스타 처리 10분 초과")
+    raise RuntimeError("인스타 처리 시간 초과")
 
 
 def publish_instagram(url, caption, cover=None):
@@ -143,6 +174,12 @@ def publish_instagram(url, caption, cover=None):
     else:
         cid = _ig_container(p)
     return ig("me/media_publish", {"creation_id": cid})["id"]
+
+
+def carousel_container(urls, caption):
+    """카드마다 낱장 컨테이너를 만들고 순서대로 묶는다. 게시는 하지 않는다."""
+    kids = [_ig_container({"image_url": u, "is_carousel_item": "true"}, 3) for u in urls]
+    return _ig_container({"media_type": "CAROUSEL", "children": ",".join(kids), "caption": caption}, 5)
 
 
 def publish_threads(url, text):
@@ -207,9 +244,13 @@ def run(force=None):
                 continue
         print("== %s (%s) %s" % (m["name"], "+".join(todo), m["due"]))
         name = "%d_%s.mp4" % (int(time.time()), rel["tag_name"])
-        cname, cover_url = None, None
+        cname, cover_url, cards = None, None, []
         try:
-            url = host_raw(download(rel), name)
+            if m.get("images"):
+                cards, urls = host_cards(rel, m["images"])
+                url = None
+            else:
+                url = host_raw(download(rel), name)
             if m.get("cover") and "인스타" in todo:           # 표지는 덤이다 - 실패해도 영상은 올린다
                 try:
                     cname = "%d_%s_cover.jpg" % (int(time.time()), rel["tag_name"])
@@ -219,7 +260,11 @@ def run(force=None):
                     cover_url = None
             for c in todo:
                 try:
-                    if c == "인스타":
+                    if m.get("images"):
+                        if c != "인스타":
+                            raise RuntimeError("넘겨 보는 카드는 인스타만 올린다")
+                        mid = ig("me/media_publish", {"creation_id": carousel_container(urls, m["instagram"])})["id"]
+                    elif c == "인스타":
                         mid = publish_instagram(url, m["instagram"], cover_url)
                     else:
                         mid = publish_threads(url, m["threads"])
@@ -231,11 +276,13 @@ def run(force=None):
                     print("  [실패] %s: %s" % (c, e))
                     record(m, c, "failed", error=str(e)[:300])
         except Exception as e:
-            print("  [실패] 영상 준비: %s" % e)
+            print("  [실패] 영상이나 카드 준비: %s" % e)
             for c in todo:
                 record(m, c, "failed", error=str(e)[:300])
         finally:
             unhost(name)
+            if cards:
+                unhost_cards(cards)
             if cname:
                 unhost(cname)
         if all(m["done"].get(c) for c in m["channels"]):
@@ -263,11 +310,30 @@ def test_hosting():
         unhost(name)
 
 
+def test_cards(name):
+    """큐에 있는 카드 편을 인스타가 받아 주는지 묶음 직전까지만 시험한다. 게시하지 않고 큐도 그대로 둔다 (mode=test-cards)."""
+    for rel in gh("GET", "releases?per_page=100"):
+        if not (rel.get("draft") and (rel.get("tag_name") or "").startswith("q-")):
+            continue
+        m = json.loads(rel["body"])
+        if m["name"] != name or not m.get("images"):
+            continue
+        cards, urls = host_cards(rel, m["images"])
+        try:
+            print("[OK] 카드 %d장 묶음 준비됨, 게시 안 함: %s" % (len(urls), carousel_container(urls, m["instagram"])))
+        finally:
+            unhost_cards(cards)
+        return
+    raise SystemExit("큐에 이 카드 편이 없다: " + str(name))
+
+
 if __name__ == "__main__":
     git("config", "user.name", "saebyeok-cloud")
     git("config", "user.email", "actions@users.noreply.github.com")
     mode = sys.argv[1] if len(sys.argv) > 1 else "run"
     if mode == "test":
         test_hosting()
+    elif mode == "test-cards":
+        test_cards(sys.argv[2] if len(sys.argv) > 2 else None)
     else:
         run(force=(sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else None))
